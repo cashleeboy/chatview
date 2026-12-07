@@ -156,14 +156,17 @@ class ChatListWidgetState extends State<ChatListWidget> {
     });
   }
 
-  /// Scroll to last message using AutoScrollController
+  /// Scroll to last message using AutoScrollController.
+  ///
+  /// ListView 是 reverse: true，offset 0 即为底部（最新消息位置）。
+  /// 直接 animateTo(0) 比 scrollToIndex(0) 更可靠——scroll_to_index
+  /// 在目标 index 已经可见时可能跳过动画，导致初始化后消息停在顶部。
   void _scrollToLastMessage() {
-    if (messageList.isNotEmpty) {
-      // Scroll to the first index (which is the last message due to reverse: true)
-      autoScrollController.scrollToIndex(
+    if (autoScrollController.hasClients) {
+      autoScrollController.animateTo(
         0,
-        preferPosition: AutoScrollPosition.begin,
         duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
       );
     }
   }

@@ -325,119 +325,161 @@ class _ChatGroupedListWidgetState extends State<ChatGroupedListWidget>
                 _isNextPageLoading,
                 _isPrevPageLoading,
               ]),
-              builder: (context, child) => ListView.builder(
-                key: _listKey.value,
-                controller: widget.scrollController,
-                // When reaction popup is being appeared at that user should not
-                // scroll.
-                physics:
-                    showPopUp ? const NeverScrollableScrollPhysics() : null,
-                padding: EdgeInsets.only(
-                  // Adds bottom space to the message list, ensuring it is displayed
-                  // above the message text field.
-                  bottom: chatViewIW?.chatTextFieldHeight.value ?? 0,
-                ),
-                reverse: true,
-                itemCount: _isPrevPageLoading.value ? ++itemCount : itemCount,
-                itemBuilder: (context, index) {
-                  // Since the list is reversed, check if it's the last item
-                  // to display the loading widget at top.
-                  if (_isPrevPageLoading.value && index == itemCount - 1) {
-                    return AutoScrollTag(
-                      key: ValueKey('loading_$index'),
-                      controller: widget.scrollController,
-                      index: index,
-                      child: PaginationLoader(
-                        listenable: _isPrevPageLoading,
-                        loader: widget.loadingWidget,
+              // CustomScrollView + SliverFillRemaining 方案：
+              // 当消息总高度不足以填满视口时，SliverFillRemaining 会把 SliverList
+              // 推到视口底部（reverse:true 时 slivers[0] = viewport.bottom），
+              // 消息贴在输入框上方，而不是悬浮在顶部留大片空白。
+              builder: (context, child) {
+                final effectiveItemCount =
+                    _isPrevPageLoading.value ? ++itemCount : itemCount;
+                return CustomScrollView(
+                  key: _listKey.value,
+                  controller: widget.scrollController,
+                  // When reaction popup is being appeared at that user should not
+                  // scroll.
+                  physics: showPopUp
+                      ? const NeverScrollableScrollPhysics()
+                      : null,
+                  reverse: true,
+                  slivers: [
+                    // slivers[0] = viewport.bottom，放消息列表
+                    SliverPadding(
+                      padding: EdgeInsets.only(
+                        // Adds bottom space to the message list, ensuring it is displayed
+                        // above the message text field.
+                        bottom:
+                            chatViewIW?.chatTextFieldHeight.value ?? 0,
                       ),
-                    );
-                  }
-
-                  /// Check [messageSeparator] contains group separator for [index]
-                  if (enableSeparator && messageSeparator.containsKey(index)) {
-                    final separator = messageSeparator[index]!;
-                    return AutoScrollTag(
-                      key: ValueKey('separator_$index'),
-                      controller: widget.scrollController,
-                      index: index,
-                      child: chatBackgroundConfig.groupSeparatorBuilder
-                              ?.call(separator.toString()) ??
-                          ChatGroupHeader(
-                            day: separator,
-                            groupSeparatorConfig: chatBackgroundConfig
-                                .defaultGroupSeparatorConfig,
+                      sliver: SliverList(
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) => _buildListItem(
+                            context,
+                            index,
+                            itemCount,
+                            messages,
+                            enableSeparator,
+                            messageSeparator,
+                            separatorCounts,
                           ),
-                    );
-                  }
-
-                  /// By removing separators encountered till now from the [index]
-                  /// so that we'll get actual index to display message in chat
-                  var newIndex = index - (separatorCounts[index] ?? 0);
-
-                  // 防御：日期分隔符计数与消息列表长度不一致时（例如翻页加载追加了
-                  // loading 项导致 itemCount 变化、或 messages 与分隔符映射错位），
-                  // newIndex 可能越界。越界时返回空占位，避免整列表渲染抛 RangeError
-                  // 而出现灰色空白背景（列表渲染失败，露出底层视图背景）。
-                  if (newIndex < 0 || newIndex >= messages.length) {
-                    return const SizedBox.shrink();
-                  }
-
-                  final messageChild = ValueListenableBuilder<String?>(
-                    valueListenable: _replyId,
-                    builder: (context, state, child) {
-                      final message = messages[newIndex];
-                      final messageKey =
-                          _messageKeys[message.id] ??= GlobalKey();
-                      final enableScrollToRepliedMsg = chatListConfig
-                              .repliedMessageConfig
-                              ?.repliedMsgAutoScrollConfig
-                              .enableScrollToRepliedMsg ??
-                          false;
-                      return ChatBubbleWidget(
-                        key: messageKey,
-                        message: message,
-                        slideAnimation: _slideAnimation,
-                        onLongPress: (yCoordinate, xCoordinate) =>
-                            widget.onChatBubbleLongPress(
-                          yCoordinate,
-                          xCoordinate,
-                          message,
+                          childCount: effectiveItemCount,
                         ),
-                        onSwipe: widget.assignReplyMessage,
-                        shouldHighlight: state == message.id,
-                        onReplyTap: enableScrollToRepliedMsg
-                            ? (id) => _onReplyTap(id, messages)
-                            : null,
-                      );
-                    },
-                  );
-
-                  final autoScrollChild = AutoScrollTag(
-                    key: ValueKey('message_$index'),
-                    controller: widget.scrollController,
-                    index: index,
-                    child: messageChild,
-                  );
-
-                  return index != 0
-                      ? autoScrollChild
-                      // Since the list is reversed, we need to check if
-                      // we are at the first item to display the typing indicator
-                      // , suggestions and loading widget.
-                      : EndMessageFooter(
-                          loadingWidget: widget.loadingWidget,
-                          isNextPageLoading: _isNextPageLoading,
-                          typingIndicatorNotifier: typingIndicatorNotifier,
-                          child: autoScrollChild,
-                        );
-                },
-              ),
+                      ),
+                    ),
+                    // slivers[1] 及以上依次向上延伸；当 SliverList 内容不足时，
+                    // 这个无 body 的 sliver 填满剩余空间，从而把消息列表挤到底部。
+                    const SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: SizedBox.shrink(),
+                    ),
+                  ],
+                );
+              },
             ),
           );
         }
       },
     );
+  }
+
+  Widget _buildListItem(
+    BuildContext context,
+    int index,
+    int itemCount,
+    List<Message> messages,
+    bool enableSeparator,
+    Map<int, DateTime> messageSeparator,
+    Map<int, int> separatorCounts,
+  ) {
+    // Since the list is reversed, check if it's the last item
+    // to display the loading widget at top.
+    if (_isPrevPageLoading.value && index == itemCount - 1) {
+      return AutoScrollTag(
+        key: ValueKey('loading_$index'),
+        controller: widget.scrollController,
+        index: index,
+        child: PaginationLoader(
+          listenable: _isPrevPageLoading,
+          loader: widget.loadingWidget,
+        ),
+      );
+    }
+
+    /// Check [messageSeparator] contains group separator for [index]
+    if (enableSeparator && messageSeparator.containsKey(index)) {
+      final separator = messageSeparator[index]!;
+      return AutoScrollTag(
+        key: ValueKey('separator_$index'),
+        controller: widget.scrollController,
+        index: index,
+        child: chatBackgroundConfig.groupSeparatorBuilder
+                ?.call(separator.toString()) ??
+            ChatGroupHeader(
+              day: separator,
+              groupSeparatorConfig:
+                  chatBackgroundConfig.defaultGroupSeparatorConfig,
+            ),
+      );
+    }
+
+    /// By removing separators encountered till now from the [index]
+    /// so that we'll get actual index to display message in chat
+    var newIndex = index - (separatorCounts[index] ?? 0);
+
+    // 防御：日期分隔符计数与消息列表长度不一致时（例如翻页加载追加了
+    // loading 项导致 itemCount 变化、或 messages 与分隔符映射错位），
+    // newIndex 可能越界。越界时返回空占位，避免整列表渲染抛 RangeError
+    // 而出现灰色空白背景（列表渲染失败，露出底层视图背景）。
+    if (newIndex < 0 || newIndex >= messages.length) {
+      return const SizedBox.shrink();
+    }
+
+    final messageChild = ValueListenableBuilder<String?>(
+      valueListenable: _replyId,
+      builder: (context, state, child) {
+        final message = messages[newIndex];
+        final messageKey = _messageKeys[message.id] ??= GlobalKey();
+        final enableScrollToRepliedMsg = chatListConfig
+                .repliedMessageConfig
+                ?.repliedMsgAutoScrollConfig
+                .enableScrollToRepliedMsg ??
+            false;
+        return ChatBubbleWidget(
+          key: messageKey,
+          message: message,
+          slideAnimation: _slideAnimation,
+          onLongPress: (yCoordinate, xCoordinate) =>
+              widget.onChatBubbleLongPress(
+            yCoordinate,
+            xCoordinate,
+            message,
+          ),
+          onSwipe: widget.assignReplyMessage,
+          shouldHighlight: state == message.id,
+          onReplyTap: enableScrollToRepliedMsg
+              ? (id) => _onReplyTap(id, messages)
+              : null,
+        );
+      },
+    );
+
+    final autoScrollChild = AutoScrollTag(
+      key: ValueKey('message_$index'),
+      controller: widget.scrollController,
+      index: index,
+      child: messageChild,
+    );
+
+    return index != 0
+        ? autoScrollChild
+        // Since the list is reversed, we need to check if
+        // we are at the first item to display the typing indicator
+        // , suggestions and loading widget.
+        : EndMessageFooter(
+            loadingWidget: widget.loadingWidget,
+            isNextPageLoading: _isNextPageLoading,
+            typingIndicatorNotifier: typingIndicatorNotifier,
+            child: autoScrollChild,
+          );
   }
 
   List<Message> sortMessage(List<Message> messages) {
