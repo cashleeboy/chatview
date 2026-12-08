@@ -51,6 +51,8 @@ class ChatGroupedListWidget extends StatefulWidget {
     this.loadMoreData,
     this.isLastPage,
     this.loadingWidget,
+    // 🏷️ 2026-12-08 业务层是否提供了长按菜单回调。
+    this.hasMessageLongPressCallback = false,
   }) : super(key: key);
 
   /// Allow user to swipe to see time while reaction pop is not open.
@@ -67,6 +69,9 @@ class ChatGroupedListWidget extends StatefulWidget {
 
   /// Provides callback when user press chat bubble for certain time then usual.
   final ChatBubbleLongPressCallback onChatBubbleLongPress;
+
+  // 🏷️ 2026-12-08 有业务层长按菜单回调时启用长按手势。
+  final bool hasMessageLongPressCallback;
 
   /// Provide flag for turn on/off to see message crated time view when user
   /// swipe whole chat.
@@ -510,6 +515,8 @@ class _ChatGroupedListWidgetState extends State<ChatGroupedListWidget>
           ),
           onSwipe: widget.assignReplyMessage,
           shouldHighlight: state == message.id,
+          // 🏷️ 2026-12-08 透传"有业务长按回调"以启用 custom 消息的长按手势。
+          hasMessageLongPressCallback: widget.hasMessageLongPressCallback,
           onReplyTap: enableScrollToRepliedMsg
               ? (id) => _onReplyTap(id, messages)
               : null,

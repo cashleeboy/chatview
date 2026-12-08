@@ -42,6 +42,8 @@ class ChatBubbleWidget extends StatefulWidget {
     required this.onSwipe,
     this.onReplyTap,
     this.shouldHighlight = false,
+    // 🏷️ 2026-12-08 长按消息旁路回调是否存在（决定是否启用长按手势）。
+    this.hasMessageLongPressCallback = false,
   }) : super(key: key);
 
   /// Represent current instance of message.
@@ -61,6 +63,9 @@ class ChatBubbleWidget extends StatefulWidget {
 
   /// Flag for when user tap on replied message and highlight actual message.
   final bool shouldHighlight;
+
+  // 🏷️ 2026-12-08 有业务层长按菜单回调时也启用长按手势。
+  final bool hasMessageLongPressCallback;
 
   @override
   State<ChatBubbleWidget> createState() => _ChatBubbleWidgetState();
@@ -267,9 +272,11 @@ class _ChatBubbleWidgetState extends State<ChatBubbleWidget> {
           child: MessageView(
             outgoingChatBubbleConfig:
                 chatListConfig.chatBubbleConfig?.outgoingChatBubbleConfig,
+            // 🏷️ 2026-12-08 有业务层长按回调时也启用，确保 custom 消息能收到长按。
             isLongPressEnable:
                 (featureActiveConfig?.enableReactionPopup ?? true) ||
-                    (featureActiveConfig?.enableReplySnackBar ?? true),
+                    (featureActiveConfig?.enableReplySnackBar ?? true) ||
+                    widget.hasMessageLongPressCallback,
             inComingChatBubbleConfig:
                 chatListConfig.chatBubbleConfig?.inComingChatBubbleConfig,
             message: widget.message,

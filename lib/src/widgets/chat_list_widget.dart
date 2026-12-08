@@ -40,6 +40,8 @@ class ChatListWidget extends StatefulWidget {
     this.isLastPage,
     this.onChatListTap,
     this.textFieldConfig,
+    // 🏷️ 2026-12-08 长按消息旁路回调。
+    this.onMessageLongPress,
   }) : super(key: key);
 
   /// Provides controller for accessing few function for running chat.
@@ -61,6 +63,9 @@ class ChatListWidget extends StatefulWidget {
 
   /// Provides callback when user tap anywhere on whole chat.
   final VoidCallback? onChatListTap;
+
+  // 🏷️ 2026-12-08 长按消息旁路回调：透传给业务层自定义菜单。
+  final ChatBubbleLongPressCallback? onMessageLongPress;
 
   /// Provides configuration for text field config.
   final TextFieldConfiguration? textFieldConfig;
@@ -126,6 +131,8 @@ class ChatListWidgetState extends State<ChatListWidget> {
         assignReplyMessage: widget.assignReplyMessage,
         onChatListTap: _onChatListTap,
         textFieldConfig: widget.textFieldConfig,
+        // 🏷️ 2026-12-08 有业务层长按回调时启用长按手势。
+        hasMessageLongPressCallback: widget.onMessageLongPress != null,
         onChatBubbleLongPress: (yCoordinate, xCoordinate, message) {
           if (featureActiveConfig?.enableReactionPopup ?? false) {
             chatViewIW
@@ -142,6 +149,8 @@ class ChatListWidgetState extends State<ChatListWidget> {
               sentByCurrentUser: message.sentBy == currentUser?.id,
             );
           }
+          // 🏷️ 2026-12-08 旁路透传给业务层（微信式自定义菜单）。
+          widget.onMessageLongPress?.call(yCoordinate, xCoordinate, message);
         },
       ),
     );

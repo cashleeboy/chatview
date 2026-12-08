@@ -65,6 +65,8 @@ class ChatView extends StatefulWidget {
     this.replyMessageBuilder,
     this.replySuggestionsConfig,
     this.scrollToBottomButtonConfig,
+    // 🏷️ 2026-12-08 长按消息旁路回调（用于业务自定义菜单，不依赖 reaction/reply）。
+    this.onMessageLongPress,
   })  : chatBackgroundConfig =
             chatBackgroundConfig ?? const ChatBackgroundConfiguration(),
         chatViewStateConfig =
@@ -139,6 +141,10 @@ class ChatView extends StatefulWidget {
 
   /// Provides callback when user tap on chat list.
   final VoidCallback? onChatListTap;
+
+  // 🏷️ 2026-12-08 长按消息旁路回调：透传 (y, x, message) 给业务层自定义菜单。
+  // 与 reaction / reply 无关，传入即启用长按手势（见 chat_bubble_widget 的 isLongPressEnable）。
+  final ChatBubbleLongPressCallback? onMessageLongPress;
 
   /// Suggestion Item Config
   final ReplySuggestionsConfig? replySuggestionsConfig;
@@ -318,6 +324,8 @@ class _ChatViewState extends State<ChatView>
                                   isLastPage: widget.isLastPage,
                                   loadingWidget: widget.loadingWidget,
                                   onChatListTap: widget.onChatListTap,
+                                  // 🏷️ 2026-12-08 长按消息旁路透传。
+                                  onMessageLongPress: widget.onMessageLongPress,
                                   assignReplyMessage: (message) =>
                                       _sendMessageKey.currentState
                                           ?.assignReplyMessage(message),
