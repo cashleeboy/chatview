@@ -23,6 +23,8 @@
 import 'package:chatview_utils/chatview_utils.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+// 🏷️ 2026-12-08 消息不足一屏时贴顶：实测消息内容高度需要 RenderSliver。
+import 'package:flutter/rendering.dart' show RenderSliver;
 import 'package:scroll_to_index/scroll_to_index.dart';
 
 import '../extensions/extensions.dart';
@@ -97,6 +99,16 @@ class _ChatGroupedListWidgetState extends State<ChatGroupedListWidget>
   bool highlightMessage = false;
   final ValueNotifier<String?> _replyId = ValueNotifier(null);
   final _listKey = ValueNotifier(UniqueKey());
+
+  // 🏷️ 2026-12-08 消息不足一屏时贴顶：实测消息内容高度所需的 key。
+  final GlobalKey _messageListKey = GlobalKey();
+
+  // 🏷️ 2026-12-08 治本：内容高度只在消息变化时测一次并缓存；
+  // viewport 变化（键盘/banner）由 LayoutBuilder 同帧同步算 spacer，零 setState。
+  double _cachedContentExtent = 0;
+  String? _measuredSignature;
+  bool _measureScheduled = false;
+  bool _hasMeasuredContent = false;
 
   AnimationController? _animationController;
   Animation<Offset>? _slideAnimation;
@@ -272,6 +284,40 @@ class _ChatGroupedListWidgetState extends State<ChatGroupedListWidget>
     super.dispose();
   }
 
+  // 🏷️ 2026-12-08 治本：内容高度只在消息签名变化时测一次。
+  // 键盘/banner 改变 viewport 时签名不变 → 不测量、不 setState，
+  // spacer 由 LayoutBuilder 在 build 阶段同步算出，避免慢一帧导致抖动。
+  // 注意 initialMessageList 是同一 List 引用做 in-place 增删，无法用 identity 判变化，
+  // 必须用内容签名（length + 首尾消息 id + 末条状态）。
+  String _messageSignature(List<Message> messages) => messages.isEmpty
+      ? ''
+      : '${messages.length}:${messages.first.id}:${messages.last.id}:${messages.last.status}';
+
+  void _scheduleContentMeasure(List<Message> messages) {
+    final signature = _messageSignature(messages);
+    if (signature == _measuredSignature || _measureScheduled) return;
+    _measureScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measureScheduled = false;
+      if (!mounted) return;
+      final renderObject = _messageListKey.currentContext?.findRenderObject();
+      if (renderObject is! RenderSliver) return;
+
+      // RenderSliverPadding.geometry.scrollExtent = 消息总高 + 输入框避让 padding。
+      final contentExtent = renderObject.geometry?.scrollExtent ?? 0;
+      _measuredSignature = signature;
+      if (_hasMeasuredContent &&
+          (contentExtent - _cachedContentExtent).abs() < 0.5) {
+        return;
+      }
+      // 首帧也走一次 setState：从 spacer=0（贴底）切到实测值（贴顶）。
+      setState(() {
+        _cachedContentExtent = contentExtent;
+        _hasMeasuredContent = true;
+      });
+    });
+  }
+
   Widget get _chatStreamBuilder {
     var lastMatchedDate = DateTime.now();
 
@@ -292,6 +338,9 @@ class _ChatGroupedListWidgetState extends State<ChatGroupedListWidget>
           if (messages.isNotEmpty) {
             lastMatchedDate = messages.last.createdAt;
           }
+
+          // 🏷️ 2026-12-08 治本：消息变化才测内容高度；键盘/banner 期间签名不变跳过。
+          _scheduleContentMeasure(messages);
 
           final enableSeparator =
               featureActiveConfig?.enableChatSeparator ?? false;
@@ -325,53 +374,61 @@ class _ChatGroupedListWidgetState extends State<ChatGroupedListWidget>
                 _isNextPageLoading,
                 _isPrevPageLoading,
               ]),
-              // CustomScrollView + SliverFillRemaining 方案：
-              // 当消息总高度不足以填满视口时，SliverFillRemaining 会把 SliverList
-              // 推到视口底部（reverse:true 时 slivers[0] = viewport.bottom），
-              // 消息贴在输入框上方，而不是悬浮在顶部留大片空白。
+              // 🏷️ 2026-12-08 消息不足一屏时贴顶：
+              // 原 SliverFillRemaining 会把消息挤到底部；改为「底部自适应 spacer + 消息在上」。
+              // reverse:true 下 slivers[0] = viewport.bottom，slivers[1] 依次向上。
               builder: (context, child) {
                 final effectiveItemCount =
                     _isPrevPageLoading.value ? ++itemCount : itemCount;
-                return CustomScrollView(
-                  key: _listKey.value,
-                  controller: widget.scrollController,
-                  // When reaction popup is being appeared at that user should not
-                  // scroll.
-                  physics: showPopUp
-                      ? const NeverScrollableScrollPhysics()
-                      : null,
-                  reverse: true,
-                  slivers: [
-                    // slivers[0] = viewport.bottom，放消息列表
-                    SliverPadding(
-                      padding: EdgeInsets.only(
-                        // Adds bottom space to the message list, ensuring it is displayed
-                        // above the message text field.
-                        bottom:
-                            chatViewIW?.chatTextFieldHeight.value ?? 0,
-                      ),
-                      sliver: SliverList(
-                        delegate: SliverChildBuilderDelegate(
-                          (context, index) => _buildListItem(
-                            context,
-                            index,
-                            itemCount,
-                            messages,
-                            enableSeparator,
-                            messageSeparator,
-                            separatorCounts,
+                // 🏷️ 2026-12-08 治本：spacer 在 build 阶段同步算（viewport 来自
+                // LayoutBuilder 约束，内容高度来自缓存），键盘/banner 逐帧变化时
+                // 同帧跟随、零 postFrame/setState，消除消息抖动。
+                return LayoutBuilder(
+                  builder: (context, viewportConstraints) {
+                    // 首帧未测量时 spacer=0（贴底），测量后切到贴顶，避免初次空白。
+                    final spacer = !_hasMeasuredContent
+                        ? 0.0
+                        : (viewportConstraints.maxHeight - _cachedContentExtent)
+                            .clamp(0.0, double.infinity)
+                            .toDouble();
+                    return CustomScrollView(
+                      key: _listKey.value,
+                      controller: widget.scrollController,
+                      // When reaction popup is being appeared at that user should not
+                      // scroll.
+                      physics: showPopUp
+                          ? const NeverScrollableScrollPhysics()
+                          : null,
+                      reverse: true,
+                      slivers: [
+                        // slivers[0] = viewport.bottom：自适应底部 spacer。
+                        SliverToBoxAdapter(child: SizedBox(height: spacer)),
+                        // slivers[1]：消息列表，视觉上从上往下为「旧 → 新」。
+                        SliverPadding(
+                          key: _messageListKey,
+                          padding: EdgeInsets.only(
+                            // Adds bottom space to the message list, ensuring it is displayed
+                            // above the message text field.
+                            bottom: chatViewIW?.chatTextFieldHeight.value ?? 0,
                           ),
-                          childCount: effectiveItemCount,
+                          sliver: SliverList(
+                            delegate: SliverChildBuilderDelegate(
+                              (context, index) => _buildListItem(
+                                context,
+                                index,
+                                itemCount,
+                                messages,
+                                enableSeparator,
+                                messageSeparator,
+                                separatorCounts,
+                              ),
+                              childCount: effectiveItemCount,
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                    // slivers[1] 及以上依次向上延伸；当 SliverList 内容不足时，
-                    // 这个无 body 的 sliver 填满剩余空间，从而把消息列表挤到底部。
-                    const SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: SizedBox.shrink(),
-                    ),
-                  ],
+                      ],
+                    );
+                  },
                 );
               },
             ),
@@ -438,10 +495,8 @@ class _ChatGroupedListWidgetState extends State<ChatGroupedListWidget>
       builder: (context, state, child) {
         final message = messages[newIndex];
         final messageKey = _messageKeys[message.id] ??= GlobalKey();
-        final enableScrollToRepliedMsg = chatListConfig
-                .repliedMessageConfig
-                ?.repliedMsgAutoScrollConfig
-                .enableScrollToRepliedMsg ??
+        final enableScrollToRepliedMsg = chatListConfig.repliedMessageConfig
+                ?.repliedMsgAutoScrollConfig.enableScrollToRepliedMsg ??
             false;
         return ChatBubbleWidget(
           key: messageKey,
